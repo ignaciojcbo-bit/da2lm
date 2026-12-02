@@ -1217,6 +1217,13 @@ class MainWindow(QMainWindow):
             self._after_scan_note = "Updated " + ", ".join(done) + ": same place in the list, new files in the game."
             self.load_mods()
             if rest:
+                # load_mods already lists them as "new in the library" (off): replace those rows, don't duplicate
+                ids = {m.id for m in rest}
+                ml = self.mods_list
+                for i in reversed(range(ml.topLevelItemCount())):
+                    key = ml.topLevelItem(i).data(0, Qt.ItemDataRole.UserRole + 1)
+                    if key and key[0] == "lib" and key[1] in ids:
+                        ml.takeTopLevelItem(i)
                 self._add_items(rest)
             self.run_scan()
 
