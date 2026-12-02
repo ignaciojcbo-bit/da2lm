@@ -1183,3 +1183,76 @@ def test_leftovers_in_da2lm_mods_are_found_and_set_aside(tmp_path):
     mm.refresh(ov, app, log=lambda *_: None)                     # Beta's own x.uti comes back
     assert (ov / "da2lm_mods/020_Beta/x.uti").read_bytes() == b"beta"
     assert mm.deploy_leftovers(ov, app) == []
+
+
+# ----------------------------------------------------------------------------- 0.31: two versions of the same add-in
+from da2lm import overview as ovw  # noqa: E402
+def _pkg(path, version, extra=None):
+    """A Reforged-style package: one add-in folder + an override part, like DA2 Reforged's zips."""
+    import zipfile as zf
+    with zf.ZipFile(path, "w") as z:
+        z.writestr("addins/RFText/Manifest.xml", ADDIN_MANIFEST)
+        z.writestr("addins/RFText/core/data/RFText_modcore.erf", f"text {version}".encode())
+        if version == 1:
+            z.writestr("addins/RFText/core/data/old_only.erf", b"only in v1")
+        z.writestr("packages/core/override/Reforged/abi_rf.gda", f"abilities {version}".encode())
+        for n, b in (extra or {}).items():
+            z.writestr(n, b)
+        z.writestr("README.txt", b"read me")
+
+
+def test_two_versions_of_an_addin_are_flagged(tmp_path):
+    ov, addins, app = _addin_setup(tmp_path)
+    lib = mm.Library(app)
+    _pkg(tmp_path / "Pack_beta1.zip", 1); _pkg(tmp_path / "Pack_beta2.zip", 2)
+    v1 = lib.add_any(tmp_path / "Pack_beta1.zip"); v2 = lib.add_any(tmp_path / "Pack_beta2.zip")
+    order = [{"id": m.id, "on": True} for m in v1 + v2]
+    clashes = mm.addin_clashes(order, lib.mods())
+    assert len(clashes) == 1 and clashes[0][0] == "RFText" and len(clashes[0][1]) == 2
+    p = mm.plan(ov, order, app)
+    assert any("add-in folder 'RFText'" in l for l in p.lines)
+    issues = ovw.addin_clash_issues(clashes)
+    assert len(issues) == 1 and issues[0].severity == ovw.ATTENTION and issues[0].winner == clashes[0][1][-1].name
+    # one of them off: no clash
+    assert not mm.addin_clashes([{"id": m.id, "on": m in v2 or m.kind != "addin"} for m in v1 + v2], lib.mods())
+
+
+def test_new_version_is_recognised_and_updates_in_place(tmp_path):
+    ov, addins, app = _addin_setup(tmp_path)
+    lib = mm.Library(app)
+    _pkg(tmp_path / "Pack_beta1.zip", 1)
+    _pkg(tmp_path / "Pack_beta2.zip", 2, extra={"addins/NewAddin/manifest.xml": ADDIN_MANIFEST})
+    v1 = lib.add_any(tmp_path / "Pack_beta1.zip")
+    order = [{"id": m.id, "on": True} for m in v1]
+    mm.apply(ov, mm.plan(ov, order, app), app, log=lambda *_: None)
+    assert (addins / "RFText/core/data/old_only.erf").exists()
+    v2 = lib.add_any(tmp_path / "Pack_beta2.zip")
+    pairs = lib.previous_versions(v2)
+    olds = {o.id for o, _ in pairs}
+    assert olds == {m.id for m in v1}                     # add-in by folder, override part as its sibling
+    assert all(n.folder != "NewAddin" for _, n in pairs)  # a brand-new add-in is just added
+    mm.adopt_new_versions(ov, pairs, app, log=lambda *_: None)
+    mods = mm.Library(app).mods()
+    assert set(mods) == {m.id for m in v1} | {n.id for n in v2 if n.folder == "NewAddin"}
+    assert (addins / "RFText/core/data/RFText_modcore.erf").read_bytes() == b"text 2"
+    assert not (addins / "RFText/core/data/old_only.erf").exists()
+    assert [i["id"] for i in mm.current_order(ov, app) if i["on"]] == [m.id for m in v1]
+    over = [m for m in v1 if m.kind != "addin"][0]
+    assert mods[over.id].name == "Pack_beta2"
+    deployed = list((ov / "da2lm_mods").rglob("abi_rf.gda"))
+    assert len(deployed) == 1 and deployed[0].read_bytes() == b"abilities 2"
+    # undo brings the old version (and its name) back
+    assert mm.undo(ov, app, log=lambda *_: None)
+    assert mm.Library(app).mods()[over.id].name == "Pack_beta1"
+    assert list((ov / "da2lm_mods").rglob("abi_rf.gda"))[0].read_bytes() == b"abilities 1"
+
+
+def test_same_name_override_mod_is_a_new_version(tmp_path):
+    ov, app, src, a, b = _lib_setup(tmp_path)
+    again = tmp_path / "again" / "Alpha"; again.mkdir(parents=True)
+    (again / "a.gda").write_bytes(b"a3")
+    lib = mm.Library(app)
+    n = lib.add_folder(again)
+    assert [(o.id, x.id) for o, x in lib.previous_versions([n])] == [(a.id, n.id)]
+    unrelated = tmp_path / "Gamma"; unrelated.mkdir(); (unrelated / "g.gda").write_bytes(b"g")
+    assert lib.previous_versions([lib.add_folder(unrelated)]) == []

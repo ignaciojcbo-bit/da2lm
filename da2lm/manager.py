@@ -279,7 +279,7 @@ class Library:
             shutil.rmtree(tmp)
         return self._write(mid, name, str(archive))
 
-    def replace_files(self, mid: str, src: Path) -> LibMod:
+    def replace_files(self, mid: str, src: Path, name: str | None = None, source: str | None = None) -> LibMod:
         """New version of a mod: its files become src's (folder or archive); the old ones are kept in
         library/<id>/previous until the next update, for Undo."""
         m = self.mods()[mid]
@@ -304,10 +304,43 @@ class Library:
         if (root / "previous").exists():
             shutil.rmtree(root / "previous")
         m.files_dir.rename(root / "previous")
+        (root / "previous.json").write_text(json.dumps({"name": m.name, "source": m.source}), "utf-8")
         folder.rename(m.files_dir)
         if stage.exists():
             shutil.rmtree(stage)
-        return self._write(mid, m.name, str(src), m.kind, m.folder)
+        return self._write(mid, name or m.name, source or str(src), m.kind, m.folder)
+
+    def previous_versions(self, new: list) -> list:
+        """For mods just added, the library mods they look like a new version of: [(old, new), ...].
+
+        An add-in matches the add-in that installs into the same folder (both can't be installed at
+        once: the game has one addins\\<folder>). An override mod matches a mod with exactly the same
+        name, or the override part that came from the same download as an add-in matched above (a
+        package that ships both, renamed between versions: "..._beta1" -> "..._beta2")."""
+        new_ids = {m.id for m in new}
+        old = [m for m in self.mods().values() if m.id not in new_ids]
+        pairs, used = [], set()
+        for n in new:
+            if n.kind != "addin":
+                continue
+            hit = next((o for o in old if o.kind == "addin" and o.folder.lower() == n.folder.lower()
+                        and o.id not in used), None)
+            if hit:
+                pairs.append((hit, n)); used.add(hit.id)
+        sources = {o.source for o, _ in pairs if o.source}
+        for n in new:
+            if n.kind == "addin":
+                continue
+            same_name = [o for o in old if o.kind != "addin" and o.id not in used and o.name.lower() == n.name.lower()]
+            sibling = [o for o in old if o.kind != "addin" and o.id not in used and o.source in sources]
+            hit = (same_name or sibling or [None])[0]
+            if hit:
+                pairs.append((hit, n)); used.add(hit.id)
+        return pairs
+
+    def discard(self, mid: str):
+        """Drop a library entry that was never placed (e.g. a just-added copy merged into an older entry)."""
+        shutil.rmtree(self.base / mid, ignore_errors=True)
 
     def restore_previous(self, mid: str) -> bool:
         m = self.mods().get(mid)
@@ -315,8 +348,24 @@ class Library:
             return False
         shutil.rmtree(m.files_dir)
         (m.root / "previous").rename(m.files_dir)
-        self._write(mid, m.name, m.source, m.kind, m.folder)
+        meta = m.root / "previous.json"
+        old = json.loads(meta.read_text("utf-8")) if meta.is_file() else {}
+        meta.unlink(missing_ok=True)
+        self._write(mid, old.get("name", m.name), old.get("source", m.source), m.kind, m.folder)
         return True
+
+
+def addin_clashes(order: list, lib: dict) -> list:
+    """Enabled add-in mods that install into the same addins\\<folder>: [(folder, [mods in order])].
+
+    Only one folder of that name can exist, so the later mod's files overwrite the earlier one's and
+    files only the earlier one has stay mixed in. Usually an old and a new version of the same mod."""
+    by: dict = {}
+    for item in order:
+        m = lib.get(item.get("id"))
+        if m and item.get("on") and m.kind == "addin":
+            by.setdefault(m.folder.lower(), []).append(m)
+    return [(ms[-1].folder, ms) for ms in by.values() if len(ms) > 1]
 
 
 # --------------------------------------------------------------------------- deployment record
@@ -449,6 +498,11 @@ def plan(override: Path, order: list, base: Path | None = None) -> Plan:
     if [i for i in after if i in before] != [i for i in before if i in after]:
         p.lines.append("New load order:")
         p.lines += [f"   {n}. {names.get(i, i)}" for n, i in enumerate(after, 1)]
+    for folder, ms in addin_clashes(order, lib):
+        who = " and ".join(m.name for m in ms) if len(ms) == 2 else ", ".join(m.name for m in ms)
+        p.lines.append(f"Warning: {who} {'both' if len(ms) == 2 else 'all'} install into the add-in folder '{folder}'. "
+                       f"Only one can be there: {ms[-1].name} (lowest in the list) wins and the others' files mix "
+                       "in. If one is an old version, turn it off or remove it.")
     if p.blocked:
         p.lines.append(f"{len(p.blocked)} files were changed by hand and are left alone: " + ", ".join(p.blocked[:5]))
     return p
@@ -628,19 +682,32 @@ def _drop_placed(override: Path, mid: str, base: Path | None):
     _prune_addins(override, Plan([], remove=[r for r in dropped if r.startswith(ADDIN_KEY)]))
 
 
-def update_mod(override: Path, mid: str, src: Path, base: Path | None = None, log=print) -> dict:
+def update_mod(override: Path, mid: str, src: Path, base: Path | None = None, log=print,
+               name: str | None = None, source: str | None = None) -> dict:
     """Swap in a new version of a library mod, keeping its place and on/off state. Undo brings the old one back."""
     override = Path(override)
     lib = Library(base)
     rec = Record.load(override, base)
     order = list(rec.order)
-    m = lib.replace_files(mid, src)
+    m = lib.replace_files(mid, src, name, source)
     _drop_placed(override, mid, base)
     p = plan(override, order, base)
     p.lines.insert(0, f"Updated {m.name}")
     done = apply(override, p, base, log, undo_entry={"updated": mid, "order": order})
     log(f"Updated {m.name}: {len(m.files)} files now.")
     done["name"] = m.name
+    return done
+
+
+def adopt_new_versions(override: Path, pairs: list, base: Path | None = None, log=print) -> list:
+    """Turn freshly added library entries into updates of the mods they replace: each old mod gets the
+    new files (keeping its place, on/off state and 'Undo'), and the new duplicate entry is dropped."""
+    lib = Library(base)
+    done = []
+    for old, new in pairs:
+        r = update_mod(override, old.id, new.files_dir, base, log=log, name=new.name, source=new.source)
+        lib.discard(new.id)
+        done.append(r.get("name", old.name))
     return done
 
 

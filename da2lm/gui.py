@@ -942,7 +942,7 @@ class MainWindow(QMainWindow):
     def _lib_base(self):
         return APP_DIR
 
-    def confirm(self, title, paras, details=None, yes="Yes"):
+    def confirm(self, title, paras, details=None, yes="Yes", no="Cancel"):
         """A confirmation that always fits on screen: the gist on top, long lists in a scroll box."""
         d = QDialog(self); d.setWindowTitle(title); d.setMinimumWidth(560)
         v = QVBoxLayout(d); v.setContentsMargins(20, 18, 20, 16); v.setSpacing(10)
@@ -959,7 +959,7 @@ class MainWindow(QMainWindow):
             v.addWidget(more, 0, Qt.AlignmentFlag.AlignLeft); v.addWidget(box, 1)
         bb = QDialogButtonBox()
         ok = bb.addButton(yes, QDialogButtonBox.ButtonRole.AcceptRole); ok.setObjectName("primary"); ok.setDefault(True)
-        bb.addButton("Cancel", QDialogButtonBox.ButtonRole.RejectRole)
+        bb.addButton(no, QDialogButtonBox.ButtonRole.RejectRole)
         bb.accepted.connect(d.accept); bb.rejected.connect(d.reject)
         v.addWidget(bb)
         scr = self.screen().availableGeometry() if self.screen() else None
@@ -1164,6 +1164,11 @@ class MainWindow(QMainWindow):
             self.notify(f"Couldn't add it: {e}", bad=True, seconds=20)
             return
         mods = got if isinstance(got, list) else [got]
+        if self._offer_update(mods):
+            return
+        self._add_items(mods)
+
+    def _add_items(self, mods):
         info = getattr(self, "_libinfo", None)
         if info is None:
             info = self._libinfo = {}
@@ -1176,6 +1181,47 @@ class MainWindow(QMainWindow):
                     "drag them where you want and press Apply changes."
                     + (" Add-ins go to the add-ins folder, so their place in the list doesn't matter."
                        if any(m.kind == "addin" for m in mods) else ""))
+
+    def _offer_update(self, mods) -> bool:
+        """If what was just added looks like a new version of mods already in the library, offer to update
+        them instead of keeping both (two versions of an add-in can't be installed at once). True = handled."""
+        from . import manager as mm
+        lib = mm.Library(self._lib_base())
+        pairs = lib.previous_versions(mods)
+        if not pairs:
+            return False
+        lines = [f"<b>{new.name}</b> looks like a new version of <b>{old.name}</b>"
+                 + (" (both install into the add-in folder <i>" + old.folder + "</i>)" if old.kind == "addin" else "")
+                 for old, new in pairs]
+        if self.busy or self.pending():
+            self.notify("This looks like a new version of " + ", ".join(o.name for o, _ in pairs) + ". It was added "
+                        "as a separate mod because you have unapplied changes. Turn off or remove the old version "
+                        "before applying, or use the mod's menu > Update.", seconds=25)
+            return False
+        if not self.confirm("Update the mod you already have?",
+                            lines + ["<b>Update</b> (recommended): the old version's files are replaced by the new ones. "
+                                     "It keeps its place in the list and stays on or off as it is; 'Undo' brings the "
+                                     "old version back.",
+                                     "<b>Keep both</b>: adds it as a separate mod. Two versions of the same add-in "
+                                     "can't be installed together, so you'd have to turn one off."],
+                            yes="Update", no="Keep both"):
+            return False
+        base, ov = self._lib_base(), self.override
+        rest = [m for m in mods if m.id not in {n.id for _, n in pairs}]
+
+        def job(log):
+            return mm.adopt_new_versions(ov, pairs, base, log=log)
+
+        def after(done):
+            self.busy = False; self._set_busy_ui(False)
+            self._after_scan_note = "Updated " + ", ".join(done) + ": same place in the list, new files in the game."
+            self.load_mods()
+            if rest:
+                self._add_items(rest)
+            self.run_scan()
+
+        self._start(job, after, busy="Updating " + ", ".join(o.name for o, _ in pairs) + "...")
+        return True
 
     def add_archive(self):
         from . import manager as mm
@@ -1554,6 +1600,14 @@ class MainWindow(QMainWindow):
             if lo:
                 lo.accepted = lo.id in accepted
                 rep["issues"].insert(0, lo)
+            try:
+                clashes = mm.addin_clashes(mm.Record.load(ov, APP_DIR).order, mm.Library(APP_DIR).mods())
+            except (OSError, ValueError) as e:
+                clashes = []
+                log(f"Couldn't check the add-in folders: {e}")
+            for ci in ovw.addin_clash_issues(clashes):
+                ci.accepted = ci.id in accepted
+                rep["issues"].insert(0, ci)
             rep["stale_rebuilt"] = bool(stale and redone)
             rep["stale_unfixed"] = bool(outputs.is_stale(ov, con))
             return rep

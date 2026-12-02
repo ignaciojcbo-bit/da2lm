@@ -610,6 +610,30 @@ def mod_badges(issues) -> Counter:
     return c
 
 
+def addin_clash_issues(clashes) -> list[Issue]:
+    """Two or more enabled add-in mods that install into the same addins\\<folder> (manager.addin_clashes).
+
+    The game has one folder of that name, so they can't both be installed: the later one overwrites the
+    earlier one's files and files only the earlier one has stay mixed in. Almost always an old and a new
+    version of the same mod, added side by side instead of with 'Update'."""
+    out = []
+    for folder, mods in clashes:
+        names = [m.name for m in mods]
+        winner = names[-1]
+        text = [f"{_join(names)} all install into the same add-in folder, addins\\{folder}. Only one folder of that "
+                "name can exist, so they can't both be installed.",
+                f"{winner} is lowest in the list, so its files are the ones in that folder; files that only "
+                f"{_join(names[:-1])} {'has' if len(names) == 2 else 'have'} stay there too. The result is a mix of "
+                "versions: abilities can go missing and icons can show as blank squares.",
+                "This is usually an old and a new version of the same mod. Turn off or remove the old one and press "
+                "Apply changes. Next time, use the mod's menu > Update to bring in a new version."]
+        details = [f"{m.name}: {len(m.files)} files (library id {m.id})" for m in mods]
+        out.append(Issue("addinclash:" + folder.lower() + ":" + "|".join(sorted(m.id for m in mods)), ATTENTION,
+                         names, f"{_join(names)} install into the same add-in folder", text, winner=winner,
+                         action="order", details=details))
+    return out
+
+
 def leftover_issue(items) -> Issue | None:
     """One entry for files in da2lm_mods that no mod in the list accounts for (see manager.deploy_leftovers)."""
     if not items:

@@ -183,6 +183,8 @@ Mods installed as add-ins (`Documents\BioWare\Dragon Age 2\addins\<name>`, with 
 - Their place in the list doesn't matter (the game enables add-ins by manifest, not by order); they get no number.
 - Turning an add-in off removes its folder; the plan warns that saves made with it won't load until it's back on.
 - Clashes between an add-in and an override mod are still checked. How the game orders add-in content against override files is not tested yet.
+- **Two enabled add-in mods with the same folder** (since 0.31): only one `addins\<folder>` can exist, so the later mod overwrites the earlier one's files and files only the earlier one has stay mixed in (missing abilities, blank icons). The scan reports it in "Things to check" (`addinclash:`) and the Apply plan warns. Usually an old and a new version added side by side.
+- **Adding a new version** (since 0.31): after an import, `Library.previous_versions` pairs each new mod with the library mod it replaces: an add-in by its folder (case-insensitive); an override mod by exactly the same name, or as the override part that came from the same download as a matched add-in (packages renamed between versions, `..._beta1` → `..._beta2`). If the player accepts, `adopt_new_versions` runs `update_mod` for each pair (files replaced, place/on-off kept, name and source taken from the new download, Undo restores the old files and name) and drops the duplicate entry. "Keep both" keeps the old behaviour.
 
 ## Mod library: order without renaming your folders
 
@@ -250,4 +252,4 @@ The GDA reader now exists, so this is the next step. It is the check that matter
 
 ## Tests
 
-`pip install pytest && python -m pytest -q`: 61 tests on synthetic data: ERF formats, conflicts, load-order apply/move/undo, GFF4/GDA round trips (V4.0 and V4.1), cell-level merge, the full merge pipeline, row overlaps, the character-creation merge and the scan cache.
+`pip install pytest && python -m pytest -q`: 66 tests on synthetic data: ERF formats, conflicts, load-order apply/move/undo, GFF4/GDA round trips (V4.0 and V4.1), cell-level merge, the full merge pipeline, row overlaps, the character-creation merge and the scan cache.
