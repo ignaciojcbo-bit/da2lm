@@ -1,2 +1,2 @@
 """DA2 launcher — phase 1: ERF reader and override conflict indexer."""
-__version__ = "0.32.1"
+__version__ = "0.32.2"

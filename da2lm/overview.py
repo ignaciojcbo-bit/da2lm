@@ -6,6 +6,8 @@ assume a clash is a mistake. A clash the player marks as intended moves to "OK a
 """
 from __future__ import annotations
 
+import json
+
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -260,6 +262,47 @@ class Issue:
     # what the player can pick, each with its consequence:
     # {"label", "text", "do": merge|last|prefer|none, "mod", "files", "now": in use, "best": suggested}
     choices: list = field(default_factory=list)
+
+
+def _issues_fingerprint(con) -> str:
+    """What build() depends on: every indexed file (which mod, tier, position, size, date) and the
+    game archives. Reading this is cheap; build() itself opens and compares every table."""
+    import hashlib
+    h = hashlib.sha1(b"issues-v1")
+    sig = con.execute("SELECT sig FROM vanilla_sig").fetchone()
+    h.update((sig[0] if sig else "").encode("utf-8", "replace"))
+    for row in con.execute("""SELECT r.file, m.name, r.tier, MIN(r.rank), COUNT(*), c.size, c.mtime
+                              FROM resources r JOIN mods m ON m.id = r.mod_id
+                              LEFT JOIN cache_files c ON c.path = r.file
+                              GROUP BY r.file, m.name, r.tier ORDER BY MIN(r.rank), r.tier, r.file"""):
+        h.update(("\x1f".join(map(str, row)) + "\x1e").encode("utf-8", "replace"))
+    return h.hexdigest()
+
+
+def build_cached(con, accepted=()) -> list[Issue]:
+    """build(), reused while nothing it depends on changed (a check with unchanged mods took ~20 s
+    on a 76-mod install, almost all of it here)."""
+    from dataclasses import asdict
+    con.execute("CREATE TABLE IF NOT EXISTS issues_cache (fp TEXT, data TEXT)")
+    fp = _issues_fingerprint(con)
+    row = con.execute("SELECT fp, data FROM issues_cache").fetchone()
+    out = None
+    if row and row[0] == fp:
+        try:
+            out = [Issue(**d) for d in json.loads(row[1])]
+        except (TypeError, ValueError):
+            out = None
+    if out is None:
+        out = build(con, ())
+        con.execute("DELETE FROM issues_cache")
+        con.execute("INSERT INTO issues_cache VALUES (?, ?)",
+                    (fp, json.dumps([asdict(i) for i in out], default=str)))
+        con.commit()
+    acc = set(accepted)
+    for i in out:
+        i.accepted = i.id in acc
+    out.sort(key=lambda i: (i.severity != ATTENTION or i.accepted, i.accepted))
+    return out
 
 
 def build(con, accepted=()) -> list[Issue]:

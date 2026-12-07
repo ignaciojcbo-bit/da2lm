@@ -348,6 +348,24 @@ class Relay(QObject):
         self.deleteLater()
 
 
+def collect_report_cached(con) -> dict:
+    """collect_report(), reused while the index fingerprint is unchanged (it repeats the table checks)."""
+    import json
+    con.execute("CREATE TABLE IF NOT EXISTS report_cache (fp TEXT, data TEXT)")
+    fp = ovw._issues_fingerprint(con)
+    row = con.execute("SELECT fp, data FROM report_cache").fetchone()
+    if row and row[0] == fp:
+        try:
+            return json.loads(row[1])
+        except ValueError:
+            pass
+    rep = collect_report(con)
+    con.execute("DELETE FROM report_cache")
+    con.execute("INSERT INTO report_cache VALUES (?, ?)", (fp, json.dumps(rep, default=str)))
+    con.commit()
+    return json.loads(json.dumps(rep, default=str))      # same shape whether fresh or cached
+
+
 def collect_report(con) -> dict:
     """Everything the Conflicts tab shows, as plain data (built in the worker thread)."""
     from .cli import TABLE_LEVEL, _classify, _describe, _not_chargen, _redundancy, _row_reports, _within_mod
@@ -1661,8 +1679,8 @@ class MainWindow(QMainWindow):
                 con = scan(DB_PATH, scan_roots(ov), vanilla=vd, log=log)
                 t_merge = time.monotonic() - t2
             outputs.stamp(ov, con)
-            rep = collect_report(con)
-            rep["issues"] = ovw.build(con, accepted)
+            rep = collect_report_cached(con)
+            rep["issues"] = ovw.build_cached(con, accepted)
             try:
                 lo = ovw.leftover_issue(mm.deploy_leftovers(ov, APP_DIR))
             except OSError as e:

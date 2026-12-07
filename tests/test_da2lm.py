@@ -1322,3 +1322,26 @@ def test_inventory_reuses_unchanged_archives(tmp_path, monkeypatch):
     assert calls == []
     inv = json.loads((app / mm.INVENTORY / f"{c.id}.json").read_text("utf-8"))
     assert list(inv["files"].values())[0]["erf"]["entries"][0][0] == "q.uti"
+
+
+def test_issue_list_is_reused_until_mods_change(tmp_path, monkeypatch):
+    import da2lm.overview as ovw
+    ov = tmp_path / "ov"; (ov / "A").mkdir(parents=True); (ov / "B").mkdir()
+    (ov / "A/x.uti").write_bytes(b"a"); (ov / "B/x.uti").write_bytes(b"b")
+    db = tmp_path / "i.db"
+    con = scan(db, [ov], log=lambda *_: None)
+    first = [(i.id, i.title) for i in ovw.build_cached(con, ["nothing"])]
+    real = ovw.build
+    monkeypatch.setattr(ovw, "build", lambda *a, **k: (_ for _ in ()).throw(AssertionError("rebuilt")))
+    con = scan(db, [ov], log=lambda *_: None)
+    again = ovw.build_cached(con, [first[0][0]] if first else [])
+    assert [(i.id, i.title) for i in again] == first
+    if first:
+        assert again[0].accepted or any(i.accepted for i in again)
+    monkeypatch.setattr(ovw, "build", real)
+    (ov / "B/x.uti").write_bytes(b"bb")                        # a mod changed: built again
+    con = scan(db, [ov], log=lambda *_: None)
+    calls = []
+    monkeypatch.setattr(ovw, "build", lambda *a, **k: calls.append(1) or real(*a, **k))
+    ovw.build_cached(con, [])
+    assert calls == [1]
