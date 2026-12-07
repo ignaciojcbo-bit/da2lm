@@ -1649,12 +1649,17 @@ class MainWindow(QMainWindow):
             vd = vanilla_dirs(game) if game else []
             con = scan(DB_PATH, scan_roots(ov), vanilla=vd, log=log)
             t2 = time.monotonic()
+            t_merge = 0.0
             stale = outputs.is_stale(ov, con)
-            redone = refresh_outputs(ov, game, con, log)
+            # rebuild the merged files only when what they're built from changed (0.32 and older rebuilt
+            # them on every check: most of the check's time, and their rewritten files were read again)
+            redone = refresh_outputs(ov, game, con, log) if stale else []
+            t_merge = time.monotonic() - t2
             if redone:
                 log("Updated " + " and ".join(redone) + " to match your mods.")
                 con.close()
                 con = scan(DB_PATH, scan_roots(ov), vanilla=vd, log=log)
+                t_merge = time.monotonic() - t2
             outputs.stamp(ov, con)
             rep = collect_report(con)
             rep["issues"] = ovw.build(con, accepted)
@@ -1675,7 +1680,7 @@ class MainWindow(QMainWindow):
                 ci.accepted = ci.id in accepted
                 rep["issues"].insert(0, ci)
             log(f"Check took {time.monotonic() - t0:.1f}s (placing and inventory {t1 - t0:.1f}s, reading mods "
-                f"{t2 - t1:.1f}s, conflict checks {time.monotonic() - t2:.1f}s).")
+                f"{t2 - t1:.1f}s, merged files {t_merge:.1f}s, conflict checks {time.monotonic() - t2 - t_merge:.1f}s).")
             rep["stale_rebuilt"] = bool(stale and redone)
             rep["stale_unfixed"] = bool(outputs.is_stale(ov, con))
             return rep

@@ -23,6 +23,11 @@ def fingerprint(con) -> tuple[str, int]:
                           WHERE m.name != ? AND (r.ext = 'gda' OR r.name = 'chargenmorphcfg.xml')
                           ORDER BY 1, 2, 3, 4""", (MERGE_DIR,)).fetchall()
     h = hashlib.sha1()
+    try:                                     # the game's own archives too: a game update means rebuilding
+        sig = con.execute("SELECT sig FROM vanilla_sig").fetchone()
+        h.update((sig[0] if sig else "").encode("utf-8", "replace") + b"\x1d")
+    except Exception:
+        pass
     for r in rows:
         h.update("\x1f".join(map(str, r)).encode("utf-8", "replace") + b"\x1e")
     return h.hexdigest(), len(rows)
