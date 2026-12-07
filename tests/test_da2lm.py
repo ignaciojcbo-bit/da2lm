@@ -1345,3 +1345,16 @@ def test_issue_list_is_reused_until_mods_change(tmp_path, monkeypatch):
     monkeypatch.setattr(ovw, "build", lambda *a, **k: calls.append(1) or real(*a, **k))
     ovw.build_cached(con, [])
     assert calls == [1]
+
+
+def test_merge_stamp_is_not_indexed_or_rewritten(tmp_path):
+    from da2lm import outputs
+    ov = tmp_path / "ov"; d = ov / lo.MERGE_DIR; d.mkdir(parents=True)
+    (d / "x.gda").write_bytes(b"merged")
+    con = scan(tmp_path / "i.db", [ov], log=lambda *_: None)
+    outputs.stamp(ov, con)
+    st = (d / outputs.STAMP).stat().st_mtime_ns
+    con = scan(tmp_path / "i.db", [ov], log=lambda *_: None)
+    assert con.execute("SELECT COUNT(*) FROM resources WHERE name='da2lm_sources.json'").fetchone()[0] == 0
+    outputs.stamp(ov, con)
+    assert (d / outputs.STAMP).stat().st_mtime_ns == st

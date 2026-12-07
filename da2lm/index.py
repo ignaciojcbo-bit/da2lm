@@ -105,7 +105,7 @@ def _not_a_resource(p: Path) -> bool:
     """Readmes, screenshots, archives and add-in manifests sit next to mods but the game never
     loads them as resources, so two mods shipping a readme.txt is not a clash."""
     n = p.name.lower()
-    return n == "manifest.xml" or n.rsplit(".", 1)[-1] in NOT_RESOURCES
+    return n in ("manifest.xml", "da2lm_sources.json") or n.rsplit(".", 1)[-1] in NOT_RESOURCES
 
 
 def connect(db: str | Path) -> sqlite3.Connection:

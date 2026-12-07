@@ -45,7 +45,13 @@ def stamp(root: Path, con) -> None:
             (d / STAMP).unlink()
         return
     fp, n = fingerprint(con)
-    (d / STAMP).write_text(json.dumps({"fingerprint": fp, "sources": n}), "utf-8")
+    data = json.dumps({"fingerprint": fp, "sources": n})
+    try:
+        if (d / STAMP).read_text("utf-8") == data:
+            return                          # unchanged: rewriting it would make every check re-read it
+    except OSError:
+        pass
+    (d / STAMP).write_text(data, "utf-8")
 
 
 def is_stale(root: Path, con) -> bool | None:
