@@ -264,6 +264,9 @@ class Issue:
     choices: list = field(default_factory=list)
 
 
+LAST_FROM_CACHE = None
+
+
 def _issues_fingerprint(con) -> str:
     """What build() depends on: every indexed file (which mod, tier, position, size, date) and the
     game archives. Reading this is cheap; build() itself opens and compares every table."""
@@ -292,6 +295,8 @@ def build_cached(con, accepted=()) -> list[Issue]:
             out = [Issue(**d) for d in json.loads(row[1])]
         except (TypeError, ValueError):
             out = None
+    global LAST_FROM_CACHE
+    LAST_FROM_CACHE = out is not None
     if out is None:
         out = build(con, ())
         con.execute("DELETE FROM issues_cache")

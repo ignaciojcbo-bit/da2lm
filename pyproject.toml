@@ -1,6 +1,6 @@
 [project]
 name = "da2lm"
-version = "0.32.3"
+version = "0.32.4"
 description = "DA2 launcher, phase 1: ERF reader and override conflict indexer"
 requires-python = ">=3.10"
 dependencies = []
