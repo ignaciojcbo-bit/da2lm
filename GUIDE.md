@@ -78,6 +78,8 @@ close the game first.
 ## 7. Going back
 
 - **Undo** undoes the last thing da2lm did (apply, adopt, update, remove).
+- Hold **Ctrl** (or **Shift**) to select several mods; right click > **Remove** takes them all out in
+  one step, and one Undo brings them all back.
 - **Turn all mods off** switches every mod off, so the game runs without them. Your mods stay in the
   library; switch them back on any time.
 - A removed mod can be brought back with **Undo**. Once the removal is no longer

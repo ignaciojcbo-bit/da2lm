@@ -563,9 +563,10 @@ def undo(override: Path, base: Path | None = None, log=print) -> bool:
         return "update_undone"
     if isinstance(prev, dict) and "removed" in prev:
         lib = Library(base)
-        trash = lib.base / TRASH / prev["removed"]
-        if trash.is_dir() and not (lib.base / prev["removed"]).exists():
-            shutil.move(str(trash), str(lib.base / prev["removed"]))
+        for mid in removed_ids(prev):
+            trash = lib.base / TRASH / mid
+            if trash.is_dir() and not (lib.base / mid).exists():
+                shutil.move(str(trash), str(lib.base / mid))
         p = plan(override, prev["order"], base)
         apply(override, p, base, log, history=False)
         return "remove_undone"
@@ -728,24 +729,34 @@ def adopt_new_versions(override: Path, pairs: list, base: Path | None = None, lo
     return done
 
 
-def remove_mod(override: Path, mid: str, base: Path | None = None, log=print) -> dict:
-    """Take a mod out of the game and out of the list. Its files wait in library/_removed until
-    da2lm empties that (Undo brings it back until then)."""
+def remove_mod(override: Path, mid, base: Path | None = None, log=print) -> dict:
+    """Take one mod (an id) or several (a list of ids) out of the game and out of the list, in one step.
+    Their files wait in library/_removed until da2lm empties that (one Undo brings them all back)."""
     override = Path(override)
     lib = Library(base)
     rec = Record.load(override, base)
     before = list(rec.order)
-    name = lib.mods()[mid].name
-    p = plan(override, [i for i in before if i["id"] != mid], base)
-    p.lines.insert(0, f"Removed {name}")
-    done = apply(override, p, base, log, undo_entry={"removed": mid, "order": before})
+    mids = [mid] if isinstance(mid, str) else list(mid)
+    mods = lib.mods()
+    names = [mods[m].name for m in mids]
+    p = plan(override, [i for i in before if i["id"] not in mids], base)
+    p.lines.insert(0, "Removed " + ", ".join(names))
+    done = apply(override, p, base, log, undo_entry={"removed": mid if isinstance(mid, str) else mids,
+                                                     "order": before})
     (lib.base / TRASH).mkdir(parents=True, exist_ok=True)
-    dst = lib.base / TRASH / mid
-    if dst.exists():
-        shutil.rmtree(dst)
-    shutil.move(str(lib.base / mid), str(dst))
-    done["name"] = name
+    for m in mids:
+        dst = lib.base / TRASH / m
+        if dst.exists():
+            shutil.rmtree(dst)
+        shutil.move(str(lib.base / m), str(dst))
+    done["name"] = ", ".join(names)
     return done
+
+
+def removed_ids(entry) -> list:
+    """Ids a 'removed' history entry holds (one id or a list)."""
+    r = entry.get("removed")
+    return [r] if isinstance(r, str) else list(r or [])
 
 
 def empty_trash(base: Path | None = None, keep: set = frozenset()) -> int:
@@ -976,13 +987,28 @@ def write_inventory(override: Path, base: Path | None = None) -> int:
     rec = Record.load(override, base)
     lib = Library(base).mods()
     by_mod: dict[str, dict] = {}
+    out = (base or app_dir()) / INVENTORY
+    known: dict[str, dict] = {}              # last inventory: archives unchanged since then aren't reopened
+    if out.is_dir():
+        for p in out.glob("*.json"):
+            try:
+                known.update(json.loads(p.read_text("utf-8")).get("files", {}))
+            except (OSError, ValueError):
+                pass
     for rel, info in sorted(rec.placed.items()):
         mid = info.get("mod")
         f = _abs(override, rel)
         if not f.is_file():
             continue
-        entry = {"size": f.stat().st_size}
-        if f.suffix.lower() in (".erf", ".rim"):
+        st = f.stat()
+        entry = {"size": st.st_size, "mtime": st.st_mtime_ns}
+        old = known.get(rel)
+        if old and old.get("size") == st.st_size and old.get("mtime") == st.st_mtime_ns and \
+                ("erf" in old or "error" in old or f.suffix.lower() not in (".erf", ".rim")):
+            for k in ("erf", "error"):
+                if k in old:
+                    entry[k] = old[k]
+        elif f.suffix.lower() in (".erf", ".rim"):
             try:
                 erf = read_erf(f)
                 entry["erf"] = {"version": erf.version, "encryption": erf.encryption,
@@ -991,7 +1017,6 @@ def write_inventory(override: Path, base: Path | None = None) -> int:
             except (ErfError, OSError, ValueError) as e:
                 entry["error"] = str(e)
         by_mod.setdefault(mid, {})[rel] = entry
-    out = (base or app_dir()) / INVENTORY
     out.mkdir(parents=True, exist_ok=True)
     n = 0
     for mid, files in by_mod.items():

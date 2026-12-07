@@ -84,6 +84,11 @@ QListWidget, QTreeWidget, QPlainTextEdit {{ background: {t['surface']}; border: 
 QListWidget::item {{ padding: 7px 6px; border-bottom: 1px solid #241a17; }}
 QListWidget::item:selected {{ background: #3d1d19; border-left: 3px solid {t['accent_text']}; }}
 QTreeWidget::item {{ padding: 6px 2px; }}
+QMenu {{ background: {t['raised']}; color: {t['text']}; border: 1px solid {t['brass']}; padding: 4px; }}
+QMenu::item {{ padding: 6px 22px 6px 14px; color: {t['text']}; }}
+QMenu::item:selected {{ background: #4a221d; color: {t['heading']}; }}
+QMenu::item:disabled {{ color: #8a7d70; }}
+QMenu::separator {{ height: 1px; background: {t['border']}; margin: 4px 8px; }}
 QTreeWidget::item:selected {{ background: #3d1d19; }}
 QHeaderView::section {{ background: {t['raised']}; color: {t['text2']}; padding: 6px; border: none;
                        border-bottom: 1px solid {t['border']}; font-family: "{DISPLAY}"; }}
@@ -718,7 +723,7 @@ class MainWindow(QMainWindow):
         self.mods_list.setRootIsDecorated(False)
         self.mods_list.setAlternatingRowColors(True)
         self.mods_list.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
-        self.mods_list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.mods_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)   # Ctrl/Shift pick several
         self.mods_list.itemChanged.connect(lambda *_: self.mods_changed())
         self.mods_list.changed.connect(self.mods_changed)
         card = Card()
@@ -810,8 +815,8 @@ class MainWindow(QMainWindow):
             self._libinfo = {m["id"]: m for m in lib}
             if not getattr(self, "_trash_done", False):
                 self._trash_done = True
-                keep = {h["removed"] for h in mm.Record.load(self.override, APP_DIR).history
-                        if isinstance(h, dict) and "removed" in h}
+                keep = {i for h in mm.Record.load(self.override, APP_DIR).history
+                        if isinstance(h, dict) and "removed" in h for i in mm.removed_ids(h)}
                 try:
                     mm.empty_trash(APP_DIR, keep)
                 except OSError:
@@ -1069,17 +1074,33 @@ class MainWindow(QMainWindow):
         it = self.mods_list.currentItem()
         return (tuple(it.data(0, Qt.ItemDataRole.UserRole + 1)), it.data(0, Qt.ItemDataRole.UserRole)) if it else (None, None)
 
+    def _selected_lib(self):
+        """(id, name) of every selected da2lm mod, in list order."""
+        out = []
+        for it in self.mods_list.selectedItems():
+            key = it.data(0, Qt.ItemDataRole.UserRole + 1)
+            if key and key[0] == "lib":
+                out.append((key[1], it.data(0, Qt.ItemDataRole.UserRole)))
+        return out
+
     def _mods_context(self, pos):
         it = self.mods_list.itemAt(pos)
         if not it:
             return
-        self.mods_list.setCurrentItem(it)
+        if not it.isSelected():                  # right click outside the selection: work on that one mod
+            self.mods_list.setCurrentItem(it)
         m = QMenu(self)
         self._fill_mod_menu(m)
         m.exec(self.mods_list.viewport().mapToGlobal(pos))
 
     def _fill_mod_menu(self, m):
         m.clear()
+        many = self._selected_lib()
+        if len(many) > 1:
+            a = m.addAction(f"Remove {len(many)} mods from da2lm...", lambda: self.remove_mods(many))
+            if self.busy or self.pending():
+                a.setEnabled(False); a.setToolTip("Apply or discard your pending changes first.")
+            return
         key, name = self._selected_key()
         if not key:
             a = m.addAction("Select a mod in the list first"); a.setEnabled(False)
@@ -1145,14 +1166,30 @@ class MainWindow(QMainWindow):
         self.notify("These are the mod's files in da2lm's library. Edit them here: da2lm places the changes in "
                     "the game the next time it checks (on start, before Play, or after any change).", seconds=14)
 
-    def remove_mod(self, mid, name):
+    def remove_mods(self, picked):
+        """Remove several selected mods in one step (one Undo)."""
         from . import manager as mm
+        names = [n for _, n in picked]
+        if not self.confirm(f"Remove {len(picked)} mods?",
+                            ["These are taken out of the game and out of the list:",
+                             "<br>".join(names),
+                             "Their files wait in da2lm's bin until da2lm empties it (some changes later), so "
+                             "one 'Undo' brings them all back until then. Your downloads aren't touched."],
+                            yes="Remove"):
+            return
+        self._run_remove([mid for mid, _ in picked], f"{len(picked)} mods")
+
+    def remove_mod(self, mid, name):
         if not self.confirm(f"Remove {name}?",
                             [f"{name} is taken out of the game and out of the list.",
                              "Its files wait in da2lm's bin until da2lm empties it (some changes later), so "
                              "'Undo' can bring it back until then. Your downloads aren't touched."],
                             yes="Remove"):
             return
+        self._run_remove(mid, name)
+
+    def _run_remove(self, mid, name):
+        from . import manager as mm
         base, ov = self._lib_base(), self.override
 
         def job(log):
@@ -1596,6 +1633,8 @@ class MainWindow(QMainWindow):
         def job(log):
             from . import outputs
             from . import manager as mm
+            import time
+            t0 = time.monotonic()
             APP_DIR.mkdir(parents=True, exist_ok=True)
             try:
                 if mm.refresh(ov, APP_DIR, log=log):
@@ -1606,8 +1645,10 @@ class MainWindow(QMainWindow):
                 mm.write_inventory(ov, APP_DIR)
             except OSError as e:
                 log(f"Couldn't write the mod inventory: {e}")
+            t1 = time.monotonic()
             vd = vanilla_dirs(game) if game else []
             con = scan(DB_PATH, scan_roots(ov), vanilla=vd, log=log)
+            t2 = time.monotonic()
             stale = outputs.is_stale(ov, con)
             redone = refresh_outputs(ov, game, con, log)
             if redone:
@@ -1633,6 +1674,8 @@ class MainWindow(QMainWindow):
             for ci in ovw.addin_clash_issues(clashes):
                 ci.accepted = ci.id in accepted
                 rep["issues"].insert(0, ci)
+            log(f"Check took {time.monotonic() - t0:.1f}s (placing and inventory {t1 - t0:.1f}s, reading mods "
+                f"{t2 - t1:.1f}s, conflict checks {time.monotonic() - t2:.1f}s).")
             rep["stale_rebuilt"] = bool(stale and redone)
             rep["stale_unfixed"] = bool(outputs.is_stale(ov, con))
             return rep

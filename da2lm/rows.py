@@ -119,9 +119,31 @@ def _level_of(path: str) -> int:
     return 0
 
 
-def _game_parts(vanilla_dirs) -> dict[str, Part]:
-    """Named .gda entries in the game's archives; later folders/archives replace earlier."""
+def _named_entry(file: str, name: str):
+    from .erf import read_erf_cached
+    erf = read_erf_cached(file)
+    hit = None
+    for e in erf.entries:
+        if e.basename == name:
+            hit = e                      # a repeated name: the last copy counts, as when scanning in order
+    return erf.read(hit) if hit else None
+
+
+def _game_parts(vanilla_dirs, con=None) -> dict[str, Part]:
+    """Named .gda entries in the game's archives; later folders/archives replace earlier.
+    Taken from the index (vanilla_gda, kept while the game archives don't change) when it has them."""
     parts: dict[str, Part] = {}
+    if con is not None:
+        try:
+            indexed = [r[0] for r in con.execute("SELECT path FROM vanilla_dirs ORDER BY ord")]
+            fresh = con.execute("SELECT COUNT(*) FROM vanilla_sig").fetchone()[0] > 0
+            rows = con.execute("SELECT name, file FROM vanilla_gda ORDER BY seq").fetchall()
+        except Exception:
+            indexed, fresh, rows = [], False, []
+        if fresh and indexed == [str(Path(d)) for d in vanilla_dirs]:   # the scan indexed these same folders
+            for name, file in rows:
+                parts[name] = Part(name, _level_of(file), file, loader=(lambda f=file, n=name: _named_entry(f, n)))
+            return parts
     for vdir in vanilla_dirs:
         for f in iter_archives(vdir):
             try:
@@ -169,7 +191,7 @@ def analyze(con, vanilla_dirs, read_resource, skip_own_rows=False) -> list[Famil
     (Planning with the previous output in view would see its rows as already settled, drop them
     from the next output, and flip back and forth on every rebuild.)"""
     from .loadorder import MERGE_DIR
-    game = _game_parts([Path(d) for d in vanilla_dirs])
+    game = _game_parts([Path(d) for d in vanilla_dirs], con)
     # winning mod copy of each .gda name (loose beats archive, later path wins)
     mod: dict[str, Part] = {}
     for name, modname, file, inner, tier, rank in con.execute("""

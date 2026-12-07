@@ -1277,3 +1277,48 @@ def test_new_version_updates_the_copy_that_is_on(tmp_path):
     mm.adopt_new_versions(ov, pairs, app, log=lambda *_: None)
     assert (addins / "RFText/core/data/RFText_modcore.erf").read_bytes() == b"text 2"
     assert list((ov / "da2lm_mods").rglob("abi_rf.gda"))[0].read_bytes() == b"abilities 2"
+
+
+def test_rescan_from_cache_matches_fresh_scan(tmp_path):
+    from da2lm.erf import write_erf_v3
+    ov = tmp_path / "ov"; game = tmp_path / "game"
+    (ov / "A").mkdir(parents=True); (ov / "B").mkdir(); game.mkdir()
+    (ov / "A/one.uti").write_bytes(b"1")
+    write_erf_v3(ov / "A/pack.erf", [("r1.uti", b"x"), ("r2.uti", b"y"), ("r3.uti", b"z")])
+    (ov / "B/r2.uti").write_bytes(b"loose")
+    write_erf_v3(game / "base.erf", [("r1.uti", b"g"), ("t.gda", b"gda")])
+    q = "SELECT name, file, tier, rank FROM resources ORDER BY id"
+    first = scan(tmp_path / "i.db", [ov], vanilla=[game], log=lambda *_: None).execute(q).fetchall()
+    con = scan(tmp_path / "i.db", [ov], vanilla=[game], log=lambda *_: None)
+    assert con.execute(q).fetchall() == first                   # same ranks without re-reading
+    assert con.execute("SELECT COUNT(*) FROM vanilla").fetchone()[0] == 2
+    assert con.execute("SELECT name FROM vanilla_gda").fetchall() == [("t.gda",)]
+    write_erf_v3(game / "base.erf", [("r1.uti", b"g")])        # game archive changed: names read again
+    con = scan(tmp_path / "i.db", [ov], vanilla=[game], log=lambda *_: None)
+    assert con.execute("SELECT COUNT(*) FROM vanilla_gda").fetchone()[0] == 0
+
+
+def test_remove_several_mods_and_undo_once(tmp_path):
+    ov, app, src, a, b = _lib_setup(tmp_path)
+    mm.remove_mod(ov, [a.id, b.id], app, log=lambda *_: None)
+    assert mm.current_order(ov, app) == [] and not list((ov / "da2lm_mods").rglob("*.uti"))
+    assert mm.undo(ov, app, log=lambda *_: None) == "remove_undone"
+    assert [i["id"] for i in mm.current_order(ov, app)] == [a.id, b.id]
+    assert (ov / "da2lm_mods/020_Beta/x.uti").read_bytes() == b"beta"
+
+
+def test_inventory_reuses_unchanged_archives(tmp_path, monkeypatch):
+    from da2lm import erf as erfmod
+    from da2lm.erf import write_erf_v3
+    ov, app, src, a, b = _lib_setup(tmp_path)
+    p = tmp_path / "Pk"; p.mkdir(); write_erf_v3(p / "pk.erf", [("q.uti", b"q")])
+    c = mm.Library(app).add_folder(p)
+    order = mm.current_order(ov, app) + [{"id": c.id, "on": True}]
+    mm.apply(ov, mm.plan(ov, [{"id": i["id"], "on": True} for i in order], app), app, log=lambda *_: None)
+    mm.write_inventory(ov, app)
+    calls = []
+    monkeypatch.setattr(erfmod, "read_erf", lambda f: calls.append(f) or (_ for _ in ()).throw(OSError("no")))
+    mm.write_inventory(ov, app)
+    assert calls == []
+    inv = json.loads((app / mm.INVENTORY / f"{c.id}.json").read_text("utf-8"))
+    assert list(inv["files"].values())[0]["erf"]["entries"][0][0] == "q.uti"

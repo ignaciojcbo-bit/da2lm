@@ -60,6 +60,10 @@ CREATE TABLE IF NOT EXISTS cache_entries (path TEXT, seq INTEGER, key TEXT, name
                                           inner_name TEXT, size INTEGER, sha1 TEXT, status TEXT);
 CREATE INDEX IF NOT EXISTS cache_entries_path ON cache_entries(path);
 CREATE TABLE IF NOT EXISTS cache_meta (version INTEGER);
+-- game archives change only with a game update: their names are kept between scans while the
+-- archives' paths, sizes and dates stay the same (vanilla_sig)
+CREATE TABLE IF NOT EXISTS vanilla_sig (sig TEXT);
+CREATE TABLE IF NOT EXISTS vanilla_gda (seq INTEGER, name TEXT, file TEXT);   -- game .gda parts, in load order
 """
 
 # How dangerous it is when two mods ship the same resource name.
@@ -131,10 +135,15 @@ def scan(db: str | Path, roots: list[str | Path], *, vanilla: list[str | Path] |
     """
     con = connect(db)
     con.executescript("DELETE FROM resources; DELETE FROM erfs; DELETE FROM mods; DELETE FROM roots;"
-                      " DELETE FROM vanilla; DELETE FROM vanilla_dirs;")
+                      " DELETE FROM vanilla_dirs;")
     con.executemany("INSERT INTO vanilla_dirs VALUES (?, ?)", [(i, str(v)) for i, v in enumerate(vanilla or [])])
-    for vdir in vanilla or []:
-        _index_vanilla(con, Path(vdir), log)
+    sig = _vanilla_signature(vanilla or [])
+    old = con.execute("SELECT sig FROM vanilla_sig").fetchone()
+    if not old or old[0] != sig:
+        con.executescript("DELETE FROM vanilla; DELETE FROM vanilla_gda; DELETE FROM vanilla_sig;")
+        for vdir in vanilla or []:
+            _index_vanilla(con, Path(vdir), log)
+        con.execute("INSERT INTO vanilla_sig VALUES (?)", (sig,))
     ver = con.execute("SELECT version FROM cache_meta").fetchone()
     if not ver or ver[0] != CACHE_VERSION:          # how files are read changed: start the cache over
         con.executescript("DELETE FROM cache_files; DELETE FROM cache_entries; DELETE FROM cache_meta;")
@@ -168,8 +177,9 @@ def scan(db: str | Path, roots: list[str | Path], *, vanilla: list[str | Path] |
             rank += 1
             st = f.stat()
             seen.add(str(f))
-            if use_cache and _from_cache(con, f, st, mid, rank):
-                rank = max(rank, con.execute("SELECT MAX(rank) FROM resources").fetchone()[0] or 0)
+            took = _from_cache(con, f, st, mid, rank) if use_cache else None
+            if took is not None:
+                rank += took                     # archive entries take one rank each (no table-wide MAX per file)
                 hits += 1
                 continue
             ext = f.suffix.lower().lstrip(".")
@@ -196,10 +206,12 @@ def scan(db: str | Path, roots: list[str | Path], *, vanilla: list[str | Path] |
     return con
 
 
-def _from_cache(con, f: Path, st, mid: int, rank: int) -> bool:
+def _from_cache(con, f: Path, st, mid: int, rank: int) -> int | None:
+    """Reuse the last scan's entries for an unchanged file. Returns how many ranks they used, or
+    None when the file must be read again."""
     row = con.execute("SELECT size, mtime, meta FROM cache_files WHERE path=?", (str(f),)).fetchone()
     if not row or row[0] != st.st_size or row[1] != st.st_mtime_ns:
-        return False
+        return None
     tier = 1
     if row[2]:
         meta = json.loads(row[2])
@@ -212,7 +224,7 @@ def _from_cache(con, f: Path, st, mid: int, rank: int) -> bool:
         " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
         [(mid, *e[:3], str(f), *e[3:], tier, rank + (i if tier == 0 else 0))
          for i, e in enumerate(entries, start=1 if tier == 0 else 0)])
-    return True
+    return len(entries) if tier == 0 else 0
 
 
 def _to_cache(con, f: Path, st, first_id: int) -> None:
@@ -224,6 +236,18 @@ def _to_cache(con, f: Path, st, first_id: int) -> None:
                 (p, st.st_size, st.st_mtime_ns, json.dumps(list(erf)) if erf else None))
     con.execute("""INSERT INTO cache_entries SELECT file, id, key, name, ext, inner_name, size, sha1, status
                    FROM resources WHERE id > ? AND file = ?""", (first_id, p))
+
+
+def _vanilla_signature(dirs) -> str:
+    out = []
+    for vdir in dirs:
+        vdir = Path(vdir)
+        out.append(str(vdir))
+        if vdir.is_dir():
+            for f in iter_archives(vdir):
+                st = f.stat()
+                out.append(f"{f}|{st.st_size}|{st.st_mtime_ns}")
+    return "\n".join(out)
 
 
 def _index_vanilla(con, vdir: Path, log) -> None:
@@ -239,6 +263,10 @@ def _index_vanilla(con, vdir: Path, log) -> None:
         con.executemany("INSERT INTO vanilla VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET "
                         "name=COALESCE(vanilla.name, excluded.name)",
                         [(e.hkey, e.basename, f.name) for e in erf.entries])
+        n = con.execute("SELECT COUNT(*) FROM vanilla_gda").fetchone()[0]
+        con.executemany("INSERT INTO vanilla_gda VALUES (?, ?, ?)",
+                        [(n + i, e.basename, str(f)) for i, e in
+                         enumerate(e for e in erf.entries if e.basename and e.basename.endswith(".gda"))])
 
 
 def _index_erf(con, f: Path, mid: int, rank: int, log) -> int:

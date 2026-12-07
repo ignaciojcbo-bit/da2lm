@@ -212,6 +212,20 @@ def _utf16_name(raw: bytes) -> str:
     return raw.decode("utf-16-le", "replace").split("\x00", 1)[0]
 
 
+_HEADERS: dict = {}
+
+
+def read_erf_cached(path: str | Path) -> Erf:
+    """read_erf, remembered for the session while the file's size and date stay the same."""
+    path = Path(path)
+    st = path.stat()
+    key = (str(path), st.st_size, st.st_mtime_ns)
+    erf = _HEADERS.get(key)
+    if erf is None:
+        erf = _HEADERS[key] = read_erf(path)
+    return erf
+
+
 def read_erf(path: str | Path) -> Erf:
     path = Path(path)
     with open(path, "rb") as fh:
