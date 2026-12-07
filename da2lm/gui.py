@@ -1110,11 +1110,17 @@ class MainWindow(QMainWindow):
             src = QFileDialog.getExistingDirectory(self, f"Folder with the new version of {name}")
         if not src:
             return
-        if not self.confirm(f"Update {name}?",
-                            [f"{name}'s files are replaced by the ones in <b>{Path(src).name}</b>. It keeps its place in "
-                             "the list and stays on or off as it is.",
-                             "Files the old version had and the new one doesn't are taken out of the game.",
-                             "'Undo' brings the previous version back."], yes="Update"):
+        on = {i["id"] for i in mm.Record.load(self.override, self._lib_base()).order if i.get("on")}
+        lines = [f"{name}'s files are replaced by the ones in <b>{Path(src).name}</b>. It keeps its place in "
+                 "the list and stays on or off as it is.",
+                 "Files the old version had and the new one doesn't are taken out of the game.",
+                 "'Undo' brings the previous version back."]
+        if mid not in on:
+            lines.insert(1, "<b>This mod is turned off</b>: the game won't change until you turn it on.")
+        copies = mm.duplicate_copies(mm.Library(self._lib_base()), [mm.Library(self._lib_base()).mods()[mid]])
+        if copies:
+            lines.append("The library has another copy of this mod. Check that you're updating the one you use.")
+        if not self.confirm(f"Update {name}?", lines, yes="Update"):
             return
         base, ov = self._lib_base(), self.override
 
@@ -1123,7 +1129,9 @@ class MainWindow(QMainWindow):
 
         def after(done):
             self.busy = False; self._set_busy_ui(False)
-            self._after_scan_note = f"Updated {done['name']}: same place in the list, new files in the game."
+            self._after_scan_note = (f"Updated {done['name']}: same place in the list, new files in the game."
+                                     if mid in on else f"Updated {done['name']}. It's turned off, so the game "
+                                     "still has what was installed before: turn it on and Apply to use it.")
             self.load_mods(); self.run_scan()
 
         self._start(job, after, busy=f"Updating {name}...")
@@ -1187,12 +1195,19 @@ class MainWindow(QMainWindow):
         them instead of keeping both (two versions of an add-in can't be installed at once). True = handled."""
         from . import manager as mm
         lib = mm.Library(self._lib_base())
-        pairs = lib.previous_versions(mods)
+        on = {i["id"] for i in mm.Record.load(self.override, self._lib_base()).order if i.get("on")}
+        pairs = lib.previous_versions(mods, on)
         if not pairs:
             return False
         lines = [f"<b>{new.name}</b> looks like a new version of <b>{old.name}</b>"
                  + (" (both install into the add-in folder <i>" + old.folder + "</i>)" if old.kind == "addin" else "")
+                 + ("" if old.id in on else ". <b>That mod is turned off</b>: after updating, turn it on, or the "
+                    "game keeps whatever is installed now")
                  for old, new in pairs]
+        copies = mm.duplicate_copies(lib, [o for o, _ in pairs])
+        if copies:
+            lines.append("The library has more than one copy of " + ", ".join(copies) + ". The copy that is "
+                         "on is the one updated; remove the extra copies so they don't pile up.")
         if self.busy or self.pending():
             self.notify("This looks like a new version of " + ", ".join(o.name for o, _ in pairs) + ". It was added "
                         "as a separate mod because you have unapplied changes. Turn off or remove the old version "
@@ -1214,7 +1229,10 @@ class MainWindow(QMainWindow):
 
         def after(done):
             self.busy = False; self._set_busy_ui(False)
-            self._after_scan_note = "Updated " + ", ".join(done) + ": same place in the list, new files in the game."
+            off = [o.name for o, _ in pairs if o.id not in on]
+            self._after_scan_note = ("Updated " + ", ".join(done) + ": same place in the list, new files in the game."
+                                     if not off else "Updated " + ", ".join(done) + ". Turned off, so not in the game "
+                                     "yet: " + ", ".join(off) + ". Turn them on and Apply to use the new version.")
             self.load_mods()
             if rest:
                 # load_mods already lists them as "new in the library" (off): replace those rows, don't duplicate

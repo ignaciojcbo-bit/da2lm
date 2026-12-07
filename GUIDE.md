@@ -45,7 +45,9 @@ recognised and placed there automatically.
 **New version of a mod you already have?** Use the mod's menu (right click) > **Update**, or just add
 the new download: if da2lm sees it's a new version of a mod in your list (an add-in that installs into
 the same folder, or a mod with the same name), it offers to **Update** it. The old files are replaced,
-the mod keeps its place and on/off state, and **Undo** brings the old version back. Choosing
+the mod keeps its place and on/off state, and **Undo** brings the old version back. If you have
+more than one copy of the old version, the one that is turned on gets updated. Updating a mod that is
+turned off doesn't change the game until you turn it on: da2lm tells you when that's the case. Choosing
 **Keep both** adds it as a separate mod; two versions of the same add-in can't be installed together,
 so "Things to check" will ask you to turn one off.
 

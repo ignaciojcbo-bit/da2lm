@@ -310,15 +310,18 @@ class Library:
             shutil.rmtree(stage)
         return self._write(mid, name or m.name, source or str(src), m.kind, m.folder)
 
-    def previous_versions(self, new: list) -> list:
+    def previous_versions(self, new: list, on: set | frozenset = frozenset()) -> list:
         """For mods just added, the library mods they look like a new version of: [(old, new), ...].
 
         An add-in matches the add-in that installs into the same folder (both can't be installed at
         once: the game has one addins\\<folder>). An override mod matches a mod with exactly the same
         name, or the override part that came from the same download as an add-in matched above (a
-        package that ships both, renamed between versions: "..._beta1" -> "..._beta2")."""
+        package that ships both, renamed between versions: "..._beta1" -> "..._beta2").
+
+        `on` = ids turned on in the load order. When the library holds more than one copy of the old
+        version, the copy that is on wins: updating a copy that is off changes nothing in the game."""
         new_ids = {m.id for m in new}
-        old = [m for m in self.mods().values() if m.id not in new_ids]
+        old = sorted((m for m in self.mods().values() if m.id not in new_ids), key=lambda m: m.id not in on)
         pairs, used = [], set()
         for n in new:
             if n.kind != "addin":
@@ -697,6 +700,20 @@ def update_mod(override: Path, mid: str, src: Path, base: Path | None = None, lo
     log(f"Updated {m.name}: {len(m.files)} files now.")
     done["name"] = m.name
     return done
+
+
+def duplicate_copies(lib: "Library", mods: list) -> list:
+    """Names of the given mods that have another copy in the library (same add-in folder, or an
+    override mod with the same name)."""
+    allm = list(lib.mods().values())
+    out = []
+    for m in mods:
+        twins = [o for o in allm if o.id != m.id and o.kind == m.kind and
+                 ((o.folder or "").lower() == (m.folder or "").lower() if m.kind == "addin"
+                  else o.name.lower() == m.name.lower())]
+        if twins:
+            out.append(m.name)
+    return out
 
 
 def adopt_new_versions(override: Path, pairs: list, base: Path | None = None, log=print) -> list:

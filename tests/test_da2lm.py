@@ -1256,3 +1256,24 @@ def test_same_name_override_mod_is_a_new_version(tmp_path):
     assert [(o.id, x.id) for o, x in lib.previous_versions([n])] == [(a.id, n.id)]
     unrelated = tmp_path / "Gamma"; unrelated.mkdir(); (unrelated / "g.gda").write_bytes(b"g")
     assert lib.previous_versions([lib.add_folder(unrelated)]) == []
+
+
+def test_new_version_updates_the_copy_that_is_on(tmp_path):
+    # two copies of beta1 in the library, the first off, the second on and installed:
+    # the update must go to the installed copy, or the game keeps the old version
+    ov, addins, app = _addin_setup(tmp_path)
+    lib = mm.Library(app)
+    _pkg(tmp_path / "Pack_beta1.zip", 1); _pkg(tmp_path / "Pack_beta2.zip", 2)
+    off_copy = lib.add_any(tmp_path / "Pack_beta1.zip")
+    on_copy = lib.add_any(tmp_path / "Pack_beta1.zip")
+    assert {m.id for m in off_copy}.isdisjoint({m.id for m in on_copy})
+    order = [{"id": m.id, "on": False} for m in off_copy] + [{"id": m.id, "on": True} for m in on_copy]
+    mm.apply(ov, mm.plan(ov, order, app), app, log=lambda *_: None)
+    assert mm.duplicate_copies(lib, on_copy) == [m.name for m in on_copy]
+    v2 = lib.add_any(tmp_path / "Pack_beta2.zip")
+    on = {i["id"] for i in order if i["on"]}
+    pairs = lib.previous_versions(v2, on)
+    assert {o.id for o, _ in pairs} == {m.id for m in on_copy}
+    mm.adopt_new_versions(ov, pairs, app, log=lambda *_: None)
+    assert (addins / "RFText/core/data/RFText_modcore.erf").read_bytes() == b"text 2"
+    assert list((ov / "da2lm_mods").rglob("abi_rf.gda"))[0].read_bytes() == b"abilities 2"
